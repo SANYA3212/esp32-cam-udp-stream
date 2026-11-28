@@ -50,7 +50,12 @@ def main() -> None:
     print(f"Слушаю UDP-порт {PORT}, HELLO -> {target}:{PORT}")
 
     # Принимаем кадры только от одной платы: от указанного IP или от первой, что прислала кадр
-    camera_ip = None if target == "255.255.255.255" else target
+    auto_pin = target == "255.255.255.255"
+    camera_ip = None if auto_pin else target
+    last_camera_packet = 0.0
+    if auto_pin:
+        print("Автопоиск: привязка к первой плате, приславшей кадр. "
+              "Надёжнее указать IP платы: python udp_receiver.py <IP>")
 
     pending = {}          # frame_id -> {"count": n, "chunks": {i: bytes}, "t": время}
     last_hello = 0.0
@@ -102,6 +107,7 @@ def main() -> None:
             if camera_ip is None:
                 camera_ip = addr[0]
                 print(f"Плата найдена: {camera_ip}, пакеты от других адресов игнорируются")
+            last_camera_packet = time.time()
             entry = pending.setdefault(fid, {"count": count, "chunks": {}, "t": time.time()})
             if count != entry["count"]:
                 continue  # противоречивый пакет — не даём ему сломать сборку кадра
@@ -120,6 +126,12 @@ def main() -> None:
                 newest = jpeg             # декодируем только последний
 
         now = time.time()
+        # Плата молчит 3 с (перезагрузилась, сменила IP) — в режиме автопоиска ищем заново
+        if auto_pin and camera_ip is not None and now - last_camera_packet > 3.0:
+            print(f"Плата {camera_ip} молчит — снова ищу плату")
+            camera_ip = None
+            pending.clear()
+            last_fid = None
         if newest is not None:
             try:
                 img = cv2.imdecode(np.frombuffer(newest, np.uint8), cv2.IMREAD_COLOR)
