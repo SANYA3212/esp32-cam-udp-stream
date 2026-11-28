@@ -18,7 +18,11 @@ import select
 import socket
 import struct
 import sys
+import os
 import time
+
+# Защита от «JPEG-бомб»: не декодировать картинки больше 2048x2048 (ставится ДО import cv2)
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(2048 * 2048))
 
 import cv2
 import numpy as np
@@ -44,6 +48,9 @@ def main() -> None:
     sock.setblocking(False)
 
     print(f"Слушаю UDP-порт {PORT}, HELLO -> {target}:{PORT}")
+
+    # Принимаем кадры только от одной платы: от указанного IP или от первой, что прислала кадр
+    camera_ip = None if target == "255.255.255.255" else target
 
     pending = {}          # frame_id -> {"count": n, "chunks": {i: bytes}, "t": время}
     last_hello = 0.0
@@ -86,11 +93,18 @@ def main() -> None:
 
             if len(data) < HEADER.size or data.startswith(b"HELLO"):
                 continue  # своё же HELLO
+            if camera_ip is not None and addr[0] != camera_ip:
+                continue  # пакет не от нашей платы
 
             fid, idx, count = HEADER.unpack_from(data)
             if count == 0 or idx >= count:
                 continue
+            if camera_ip is None:
+                camera_ip = addr[0]
+                print(f"Плата найдена: {camera_ip}, пакеты от других адресов игнорируются")
             entry = pending.setdefault(fid, {"count": count, "chunks": {}, "t": time.time()})
+            if count != entry["count"]:
+                continue  # противоречивый пакет — не даём ему сломать сборку кадра
             entry["chunks"][idx] = data[HEADER.size:]
 
             if len(entry["chunks"]) == entry["count"]:
@@ -107,8 +121,11 @@ def main() -> None:
 
         now = time.time()
         if newest is not None:
-            img = cv2.imdecode(np.frombuffer(newest, np.uint8), cv2.IMREAD_COLOR)
-            if img is None:
+            try:
+                img = cv2.imdecode(np.frombuffer(newest, np.uint8), cv2.IMREAD_COLOR)
+            except cv2.error:
+                img = None    # повреждённый или слишком большой JPEG
+            if img is None or img.shape[0] > 2048 or img.shape[1] > 2048:
                 broken += 1
             else:
                 frame = img
