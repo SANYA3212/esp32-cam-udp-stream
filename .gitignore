@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+esp32cam_*.jpg
+build/
+.vscode/
